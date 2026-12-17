@@ -56,15 +56,45 @@ scripts/build.sh server
 scripts/package.sh registry.edgegap.com/<your-registry-project>/simplefps <new-tag>
 ```
 
-The first IL2CPP server build takes about 13 minutes. Log in first with `docker login registry.edgegap.com`, using the Container Registry credentials from the Edgegap dashboard. Use a new tag for every build.
+The first IL2CPP server build takes about 13 minutes. `package.sh` tags the image with the UTC time (`YYYYMMDD-HHMM`) unless you pass a tag; use a new tag for every build.
 
 From the editor: **Tools > Edgegap Simple FPS > Build Linux Server** builds the same thing to `Builds/EdgegapServer`. If you package it with the Edgegap Unity plugin, set its **Path To Dockerfile** to `edgegap/Dockerfile`. The plugin's default Dockerfile prints the environment, which includes the deployment's delete token.
 
-In the Edgegap dashboard, create an application and a version with:
+### Set up with the API
 
-- your image and tag, 1 vCPU and 2 GB to start
-- port `7777`, protocol **UDP**, with the port check off
-- your registry username and token in the version's registry settings
+`scripts/edgegap-setup.sh` (or `scripts/edgegap-setup.ps1` on PowerShell) creates your container registry, pushes the image with a short-lived credential, and creates the application and version (1 vCPU, 2 GB, port `7777` UDP). It reads your API token (dashboard: **User Settings > Tokens**) from the environment, can be run again safely, and deletes the credential when it finishes:
+
+```bash
+export EDGEGAP_API_TOKEN="token <your API token>"
+scripts/package.sh
+scripts/edgegap-setup.sh --image simplefps-edgegap:local      # PowerShell: scripts/edgegap-setup.ps1 -Image simplefps-edgegap:local
+```
+
+It prints the application and version name (default app `simplefps-fusion`, version = the UTC tag). `--app` and `--tag` change them. The `.sh` version needs `curl` and `jq`.
+
+The same steps with curl:
+
+```bash
+AUTH="Authorization: $EDGEGAP_API_TOKEN"
+# 1. Your registry (the same one every time)
+curl -s -X POST https://api.edgegap.com/v3/container-registry -H "$AUTH"                    # -> registry_host, project
+# 2. A short-lived credential (valid 24 h)
+curl -s -X POST https://api.edgegap.com/v3/container-registry/short-lived-credentials \
+  -H "$AUTH" -H 'content-type: application/json' -d '{"label":"simplefps"}'                  # -> id, username, secret
+echo "<secret>" | docker login registry.edgegap.com --username "<username>" --password-stdin
+docker tag simplefps-edgegap:local registry.edgegap.com/<project>/simplefps-fusion:<tag>
+docker push registry.edgegap.com/<project>/simplefps-fusion:<tag>
+curl -s -X DELETE https://api.edgegap.com/v3/container-registry/short-lived-credentials/<id> -H "$AUTH"
+# 3. Application and version
+curl -s -X POST https://api.edgegap.com/v1/app -H "$AUTH" -H 'content-type: application/json' \
+  -d '{"name":"simplefps-fusion","is_active":true,"image":"<base64 icon>"}'
+curl -s -X POST https://api.edgegap.com/v1/app/simplefps-fusion/version -H "$AUTH" -H 'content-type: application/json' -d '{
+  "name":"<tag>","is_active":true,"docker_repository":"registry.edgegap.com","registry_profile":"Edgegap",
+  "docker_image":"<project>/simplefps-fusion","docker_tag":"<tag>","req_cpu":1024,"req_memory":2048,"req_video":0,"max_duration":60,
+  "ports":[{"port":7777,"protocol":"UDP","to_check":false,"tls_upgrade":false,"name":"gameport"}]}'
+```
+
+Prefer the dashboard? Create the application and version there with the same image, tag and port, and use the Container Registry credentials it shows for `docker login`.
 
 ## 3. Test locally first
 
@@ -77,7 +107,12 @@ The server logs `[edgegap-simplefps] server started: session=f68e011bfb01.pr.edg
 
 ## 4. Start a match and connect
 
-1. Deploy your version from the Edgegap dashboard (or API), close to your players.
+1. Deploy your version close to your players, from the dashboard or with the API:
+
+   ```bash
+   curl -s -X POST https://api.edgegap.com/v1/deploy -H "Authorization: $EDGEGAP_API_TOKEN" -H 'content-type: application/json' \
+     -d '{"app_name":"simplefps-fusion","version_name":"<tag>","ip_list":["<a player IP>"]}'
+   ```
 2. In the deployment's logs, find `server started: session=<fqdn> photon_region=<code>`.
 3. Build a client with `scripts/build.sh client` (or your usual Windows build). Launch it, then on the main menu click **Party Menu**.
 4. On the Join card, type the deployment FQDN (for example `f68e011bfb01.pr.edgegap.net`) in the code field and the region code (for example `cae`) in the Region field. Click **Join**.
